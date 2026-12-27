@@ -1,2 +1,2 @@
-# teapiak
+# tepiak
 A image cli browser
