@@ -1,0 +1,30 @@
+import logging
+from pathlib import Path
+from typing import Iterable
+
+from textual.app import ComposeResult
+from textual.containers import VerticalScroll
+from textual.widgets import DirectoryTree
+
+logger = logging.getLogger(__name__)
+
+class FoldersOnlyTree(DirectoryTree):
+    def filter_paths(self, paths: Iterable[Path]) -> Iterable[Path]:
+        return [p for p in paths if p.is_dir()]
+
+class FileBrowser(VerticalScroll):
+    def __init__(self, start_path: Path | None = None) -> None:
+        super().__init__()
+        self.start_path: Path = (start_path or Path.home()).resolve()
+
+    def compose(self) -> ComposeResult:
+        yield FoldersOnlyTree(self.start_path, id="file-browser-component-tree")
+
+    def _update_title(self) -> None:
+        self.query_one(
+            "#file-browser-component-tree",
+            DirectoryTree
+        ).border_title = f"Folder: {self.start_path}"
+
+    def on_mount(self) -> None:
+        self._update_title()
