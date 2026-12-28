@@ -4,10 +4,7 @@ from typing import ClassVar
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import HorizontalScroll, Vertical
-from textual.widgets import (
-    Footer,
-    Header,
-)
+from textual.widgets import Footer, Header, Placeholder
 
 from tepiak_cli.logging_config import setup_logging
 from tepiak_cli.ui_components.file_browser_component import FileBrowser
@@ -24,7 +21,7 @@ class TepiakCliApp(App[None]):
         with HorizontalScroll(id="app-main-container"):
             with Vertical(id="app-left-container"):
                 yield FileBrowser()
-
+            yield Placeholder()
         yield Footer()
 
     def on_mount(self) -> None:

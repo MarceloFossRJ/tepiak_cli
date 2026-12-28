@@ -24,7 +24,7 @@ def is_media_file(file_name: str) -> bool:
 
 
 # Get current dir
-def get_current_path(folder: str = None):
+def get_current_path(folder: str | None = None):
     if folder is None:
         folder = os.getcwd()
 
@@ -36,7 +36,7 @@ def get_current_path(folder: str = None):
 
 
 # Get File list
-def get_file_list(folder: str = None) -> list[Path]:
+def get_file_list(folder: str | None = None) -> list[Path]:
     basepath = get_current_path(folder)
     files_in_path = [
         item
@@ -47,23 +47,21 @@ def get_file_list(folder: str = None) -> list[Path]:
 
 
 # Generate a flie list object with a hash as unique id
-def get_file_list_id(folder: str = None) -> list[MediaFile]:
+def get_media_file_list(folder: str | None = None) -> list[MediaFile]:
     basepath = get_current_path(folder)
-    files_in_path = (
-        MediaFile(item.name, hash(item.name), basepath, item)
+    return [
+        MediaFile(item.name, basepath)
         for item in basepath.iterdir()
         if item.is_file() and is_media_file(item.name)
-    )
-    return files_in_path
+    ]
 
 
 class MediaFile:
-    def __init__(self, name: str, id: int, file_path: Path, file):
-        self.name = name
-        self.id = id
-        self.file = file
-        self.file_path = file_path
-        file_metadata = get_file_metadata(file_path, file.name)
+    def __init__(self, file_name: str, folder: Path):
+        self.name = file_name
+        self.folder = folder
+        self.file_with_path = Path(os.path.join(folder, file_name))
+        file_metadata = get_file_metadata(folder, file_name)
         self.size_kbytes = file_metadata["size_kbytes"]
 
 
@@ -103,15 +101,15 @@ def send_to_trash_files(files: list[Path]) -> list[Path]:
 
 
 if __name__ == "__main__":
-    path = get_current_path()
+    path = "/Users/foss/Documents"
 
     print("----- getFileList -----")
     raw_file_list = get_file_list(path)
     for file in raw_file_list:
         file_size = get_file_metadata(path, file.name)
-        print(f"{file.name} is {file_size['size_kbytes']} bytes")
+        print(f"{file.name} is {file_size['size_kbytes']} Kbytes")
 
-    print("----- getFileListId -----")
-    raw_file_list_id = get_file_list_id(path)
-    for file in raw_file_list_id:
+    print("----- get_media_file_list -----")
+    raw_file_list = get_media_file_list(path)
+    for file in raw_file_list:
         print(f"{file.name} is {file.size_kbytes} Kbytes")
