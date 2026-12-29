@@ -125,7 +125,6 @@ def test_list_images_accepts_str_folder(tmp_path: Path) -> None:
     assert [image.name for image in list_images(str(tmp_path))] == ["photo.jpg"]
 
 
-
 def test_list_images_skips_hidden_files(tmp_path: Path) -> None:
     make_file(tmp_path, ".x.jpg")
     make_file(tmp_path, "visible.jpg")
@@ -268,4 +267,3 @@ def test_send_to_trash_reports_os_errors(
     monkeypatch.setattr(file_helpers, "send2trash", fail)
 
     assert send_to_trash_files([image]) == [image]
-

@@ -18,6 +18,11 @@ class FileBrowser(VerticalScroll):
     def __init__(self, start_path: Path | None = None) -> None:
         super().__init__()
         self.start_path: Path = (start_path or Path.home()).resolve()
+        self.selected_path: Path = (start_path or Path.home()).resolve()
+        self.can_focus: bool = False
+
+    def get_selected_path(self) -> Path:
+        return self.selected_path
 
     def compose(self) -> ComposeResult:
         yield FoldersOnlyTree(self.start_path, id="file-browser-component-tree")
@@ -28,4 +33,10 @@ class FileBrowser(VerticalScroll):
         ).border_title = f"Folder: {self.start_path}"
 
     def on_mount(self) -> None:
+        self._update_title()
+
+    def on_directory_tree_directory_selected(
+        self, event: DirectoryTree.DirectorySelected
+    ) -> None:
+        self.selected_path = event.path
         self._update_title()

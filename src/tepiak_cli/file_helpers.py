@@ -1,5 +1,4 @@
 import logging
-import math
 import mimetypes
 import os
 from pathlib import Path
@@ -10,21 +9,29 @@ logger = logging.getLogger(__name__)
 
 mimetypes.init()
 
+
 # simple detection if it a file is a image one
 def is_image_file(file_name: str) -> bool:
     if os.path.isfile(file_name):
-        file, file_extension = os.path.splitext(file_name)
-        ext = [".jpg", ".jpeg", ".bmp", ".png", ".gif", ".heic", ".tif", ".tiff", ".webp", ".avif"]
-        if file_extension == "":
+        _file, file_extension = os.path.splitext(file_name)
+        ext = [
+            ".jpg",
+            ".jpeg",
+            ".bmp",
+            ".png",
+            ".gif",
+            ".heic",
+            ".tif",
+            ".tiff",
+            ".webp",
+            ".avif",
+        ]
+        if file_extension == "" or Path(file_name).stem[0] == ".":
             return False
-        elif Path(file_name).stem[0] == ".":
-            return False
-        elif file_extension.lower() in ext:
-            return True
-        else:
-            return False
+        return file_extension.lower() in ext
     else:
         return False
+
 
 # Get current dir
 def get_home_path(folder: str | None = None):
@@ -47,7 +54,7 @@ def list_images(folder: str | None = None) -> list[ImageFile]:
             for item in basepath.iterdir()
             if item.is_file() and is_image_file(item)
         ]
-    except OSError as e:
+    except OSError:
         raise UnreadableFolderError(f"Can't read {folder}")
     return sorted(images, key=lambda image: image.name.casefold())
 
@@ -112,6 +119,6 @@ class ImageFile:
 class UnreadableFolderError(OSError):
     """The Folder is missing, not a directory, or can't be read."""
 
-if __name__ == "__main__":
 
+if __name__ == "__main__":
     pass

@@ -10,7 +10,7 @@ Replace the `Placeholder` in `TepiakCliApp.compose` with an Image List widget un
 
 - It can take focus and has a row cursor; columns are **Name** and **Size** (readable units from 01).
 - Border title: `Images (<count>) — <folder>`, with the home folder written as `~`.
-- Empty Folder → `No images in this folder`. Unreadable Folder → `Can't read this folder`. No dialogs.
+- Empty Folder → `No images in this folder`. Unreadable Folder → `Cannot read this folder`. No dialogs.
 - At launch it shows the start Folder (the same Folder the Folder Tree starts from).
 - To make testing possible, the start Folder can be passed into the app/`FileBrowser` (it still defaults to the home folder; no command-line option).
 
