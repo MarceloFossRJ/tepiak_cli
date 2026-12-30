@@ -1,6 +1,6 @@
 # 01: Building a Thumbnail from an Image file
 
-Status: ready-for-human
+Status: in-progress
 Blocked by: none
 Spec: `../spec.md` (D2, D3, D4, D5, D13)
 

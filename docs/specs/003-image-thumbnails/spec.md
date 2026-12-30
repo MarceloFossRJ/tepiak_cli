@@ -1,6 +1,6 @@
 # Spec: Thumbnails in the Image List
 
-Status: ready-for-human
+Status: in-progress
 
 Terms (**Image**, **Folder**, **Current Folder**, **Image List**, **Thumbnail**) are defined in `/GLOSSARY.md`.
 
