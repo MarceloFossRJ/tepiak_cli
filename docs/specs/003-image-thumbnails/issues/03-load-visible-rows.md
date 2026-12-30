@@ -14,6 +14,7 @@ Spec: `../spec.md` (D7, D8)
 
 Claude writes these pilot tests first. The human writes the code to make them pass.
 
+- [ ] Name and Size show while a row's Thumbnail is still *loading* (moved here from 02, where building runs in the foreground)
 - [ ] In a Folder with more Images than fit on screen, rows off screen stay *loading*, with no build started, until scrolled to
 - [ ] Scrolling to the end gets the newly shown rows *drawn*
 - [ ] Selecting Folder B while A's Thumbnails are loading: no row in B's list is drawn from one of A's Images (use a slow build to make this happen reliably)

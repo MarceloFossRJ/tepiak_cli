@@ -11,6 +11,11 @@ the Image List loads in the background and never shows a superseded result.
 
 Issue 05 (docs/specs/list-folder-images/issues/05-refresh-key.md):
 `r` reloads the Image List for the Current Folder.
+
+Spec 003, issue 02 (docs/specs/003-image-thumbnails/issues/02-thumbnail-column.md):
+the Image List has a Thumbnail column.
+
+(The list-folder-images spec now lives in docs/specs/002-list-folder-images/.)
 """
 
 import asyncio
@@ -18,13 +23,16 @@ import os
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
+from PIL import Image
 from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import DataTable, DirectoryTree, Footer, Header
 from textual.widgets._footer import FooterKey
 from textual.widgets.tree import TreeNode
+from textual_image.renderable.unicode import Image as UnicodeRenderable
 
 from tepiak_cli import app as app_module
 from tepiak_cli.app import TepiakCliApp
@@ -33,7 +41,7 @@ from tepiak_cli.ui_components.file_browser_component import (
     FileBrowser,
     FoldersOnlyTree,
 )
-from tepiak_cli.ui_components.image_list_component import ImageList
+from tepiak_cli.ui_components.image_list_component import ImageList, ThumbnailState
 
 Check = Callable[[TepiakCliApp, Pilot], Awaitable[None]]
 
@@ -51,16 +59,24 @@ async def wait_for_image_list(app: TepiakCliApp) -> None:
         await app.workers.wait_for_complete(workers)
 
 
-def run_app(start_path: Path, check: Check, wait: bool = True) -> TepiakCliApp:
+def run_app(
+    start_path: Path,
+    check: Check,
+    wait: bool = True,
+    renderable: type = UnicodeRenderable,
+) -> TepiakCliApp:
     """Launch the app on start_path, let it settle, run check, then quit.
 
     With wait=True, the check starts after the first load of the Image List
     has finished. Pass wait=False when a test holds
     the first load back on purpose.
+
+    Thumbnails are always drawn with the plain-Unicode renderable (or the one
+    given), so tests behave the same whatever terminal pytest runs in.
     """
 
     async def run() -> TepiakCliApp:
-        app = TepiakCliApp(start_path=start_path)
+        app = TepiakCliApp(start_path=start_path, thumbnail_renderable=renderable)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             if wait:
@@ -83,12 +99,25 @@ def image_table(app: TepiakCliApp) -> DataTable:
     return app.query_one(ImageList).query_one(DataTable)
 
 
+def column_index(table: DataTable, label: str) -> int:
+    labels = [str(column.label) for column in table.ordered_columns]
+    return labels.index(label)
+
+
 def table_rows(app: TepiakCliApp) -> list[tuple[str, ...]]:
+    """(Name, Size) of every row, found by header label.
+
+    The Thumbnail column is left out: its cells hold pictures, not text.
+    Message rows ("Loading…" etc.) must put their text in the Name column
+    to be seen here.
+    """
     table = image_table(app)
-    return [
-        tuple(str(cell) for cell in table.get_row_at(index))
-        for index in range(table.row_count)
-    ]
+    name, size = column_index(table, "Name"), column_index(table, "Size")
+    rows = []
+    for index in range(table.row_count):
+        cells = table.get_row_at(index)
+        rows.append((str(cells[name]), str(cells[size])))
+    return rows
 
 
 def image_list_title(app: TepiakCliApp) -> str:
@@ -151,8 +180,8 @@ def test_launch_lists_start_folder_images_in_order(photos: Path) -> None:
 
 def test_image_list_has_name_and_size_columns(photos: Path) -> None:
     async def check(app: TepiakCliApp, pilot: Pilot) -> None:
-        labels = [str(column.label) for column in image_table(app).columns.values()]
-        assert labels == ["Name", "Size"]
+        labels = [str(column.label) for column in image_table(app).ordered_columns]
+        assert labels == ["", "Name", "Size"]
 
     run_app(photos, check)
 
@@ -784,3 +813,207 @@ def test_refresh_is_shown_in_footer(photos: Path) -> None:
         assert footer_keys.get("r") == "Refresh"
 
     run_app(photos, check)
+
+
+# --- Spec 003, issue 02: Thumbnail column ------------------------------------
+
+
+def make_picture(folder: Path, name: str, color: str = "red") -> Path:
+    """A real, decodable image (make_file only writes placeholder bytes)."""
+    path = folder / name
+    Image.new("RGB", (400, 200), color).save(path)
+    return path
+
+
+@pytest.fixture
+def pictures(tmp_path: Path) -> Path:
+    """Start Folder with 3 real Images and one corrupt Image."""
+    make_picture(tmp_path, "a.png", "red")
+    make_picture(tmp_path, "b.jpg", "green")
+    make_picture(tmp_path, "c.gif", "blue")
+    (tmp_path / "corrupt.jpg").write_bytes(b"this is not an image")
+    return tmp_path
+
+
+def thumbnail_state(app: TepiakCliApp, name: str) -> ThumbnailState:
+    return app.query_one(ImageList).thumbnail_state(name)
+
+
+async def wait_for_thumbnails(app: TepiakCliApp, pilot: Pilot) -> None:
+    """Wait until no row's Thumbnail is still loading."""
+    names = [name for name, _size in table_rows(app)]
+    await wait_until(
+        pilot,
+        lambda: all(
+            thumbnail_state(app, name) is not ThumbnailState.LOADING for name in names
+        ),
+    )
+
+
+class RecordingRenderable(UnicodeRenderable):
+    """Plain-Unicode renderable that remembers each Thumbnail it was made for."""
+
+    made: ClassVar[list[object]] = []
+
+    def __init__(self, image, *args, **kwargs) -> None:
+        RecordingRenderable.made.append(image)
+        super().__init__(image, *args, **kwargs)
+
+
+def test_thumbnail_column_comes_first_with_empty_header(pictures: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        table = image_table(app)
+        assert [str(column.label) for column in table.ordered_columns] == [
+            "",
+            "Name",
+            "Size",
+        ]
+
+    run_app(pictures, check)
+
+
+def test_image_rows_are_five_lines_tall(pictures: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        heights = [row.height for row in image_table(app).ordered_rows]
+        assert heights == [5, 5, 5, 5]
+
+    run_app(pictures, check)
+
+
+def test_good_images_end_drawn(pictures: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_for_thumbnails(app, pilot)
+        for name in ["a.png", "b.jpg", "c.gif"]:
+            assert thumbnail_state(app, name) is ThumbnailState.DRAWN, name
+
+    run_app(pictures, check)
+
+
+def test_thumbnails_use_the_renderable_given_to_the_app(pictures: Path) -> None:
+    RecordingRenderable.made = []
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_for_thumbnails(app, pilot)
+        assert len(RecordingRenderable.made) == 3  # a.png, b.jpg, c.gif
+
+    run_app(pictures, check, renderable=RecordingRenderable)
+
+
+def test_corrupt_image_ends_as_placeholder_and_keeps_its_row(pictures: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_for_thumbnails(app, pilot)
+        assert thumbnail_state(app, "corrupt.jpg") is ThumbnailState.PLACEHOLDER
+        assert ("corrupt.jpg", "20 B") in table_rows(app)
+        assert_still_running(app)
+
+    run_app(pictures, check)
+
+
+def test_name_and_size_show_next_to_thumbnails(pictures: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_for_thumbnails(app, pilot)
+        assert [name for name, _size in table_rows(app)] == [
+            "a.png",
+            "b.jpg",
+            "c.gif",
+            "corrupt.jpg",
+        ]
+
+    run_app(pictures, check)
+
+
+def message_row(app: TepiakCliApp) -> tuple[str, str, int]:
+    """(Thumbnail cell, Name cell, height) of the only row in the table."""
+    table = image_table(app)
+    assert table.row_count == 1
+    cells = table.get_row_at(0)
+    return (
+        str(cells[0]),
+        str(cells[column_index(table, "Name")]),
+        (table.ordered_rows[0].height),
+    )
+
+
+def test_empty_folder_message_is_in_name_column_one_line_tall(
+    tmp_path: Path,
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        assert message_row(app) == ("", "No images in this folder", 1)
+
+    run_app(tmp_path, check)
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs POSIX perms, non-root"
+)
+def test_unreadable_folder_message_is_in_name_column_one_line_tall(
+    tmp_path: Path,
+) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o000)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        assert message_row(app) == ("", "Cannot read this folder", 1)
+
+    try:
+        run_app(locked, check)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_loading_message_is_in_name_column_one_line_tall(
+    photos: Path, slow: SlowListing
+) -> None:
+    slow.hold(photos)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(pilot, lambda: table_cells(app) == ["Loading…"])
+        assert message_row(app) == ("", "Loading…", 1)
+        slow.release(photos)
+        await wait_for_image_list(app)
+
+    run_app(photos, check, wait=False)
+
+
+@pytest.fixture
+def many_images(tmp_path: Path) -> Path:
+    """20 Images: more 5-line rows than fit on screen."""
+    for index in range(20):
+        make_file(tmp_path, f"img_{index:02}.jpg")
+    return tmp_path
+
+
+async def focus_image_list(app: TepiakCliApp, pilot: Pilot) -> DataTable:
+    table = image_table(app)
+    table.focus()
+    await pilot.pause()
+    assert table.cursor_row == 0
+    return table
+
+
+def test_end_and_home_jump_to_last_and_first_row(many_images: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        table = await focus_image_list(app, pilot)
+
+        await pilot.press("end")
+        assert table.cursor_row == 19
+
+        await pilot.press("home")
+        assert table.cursor_row == 0
+
+    run_app(many_images, check)
+
+
+def test_page_down_and_page_up_move_by_a_screen(many_images: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        table = await focus_image_list(app, pilot)
+
+        await pilot.press("pagedown")
+        after_page_down = table.cursor_row
+        assert after_page_down > 1  # more than one row at a time
+
+        await pilot.press("pageup")
+        assert table.cursor_row < after_page_down
+
+    run_app(many_images, check)
