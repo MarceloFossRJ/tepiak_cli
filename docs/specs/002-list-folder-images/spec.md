@@ -1,6 +1,6 @@
 # Spec: List the Images in the Current Folder
 
-Status: ready-for-agent
+Status: done
 
 Terms (**Image**, **Folder**, **Folder Tree**, **Current Folder**, **Image List**) are defined in `/GLOSSARY.md`.
 

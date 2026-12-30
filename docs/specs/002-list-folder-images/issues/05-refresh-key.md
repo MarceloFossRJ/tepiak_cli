@@ -1,6 +1,6 @@
 # 05: `r` reloads the Image List
 
-Status: ready-for-human
+Status: done
 Blocked by: 03
 Spec: `../spec.md` (D11)
 

@@ -1,6 +1,6 @@
 # 03: Selecting a Folder updates the Image List
 
-Status: ready-for-human
+Status: done
 Blocked by: 02
 Spec: `../spec.md` (D3, D6, D7, D11, D12)
 
