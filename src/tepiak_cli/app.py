@@ -1,8 +1,9 @@
 import logging
 from pathlib import Path
 from typing import ClassVar
+import asyncio
 
-from textual import on
+from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import HorizontalScroll, Vertical
@@ -26,7 +27,7 @@ class TepiakCliApp(App[None]):
         super().__init__()
         self.start_path: Path = (start_path or get_home_path()).resolve()
 
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("q", "quit", "Quit")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("q", "quit", "Quit"), Binding("r", "refresh", "Refresh"),]
     CSS_PATH = "tepiak.tcss"
 
     def compose(self) -> ComposeResult:
@@ -41,22 +42,28 @@ class TepiakCliApp(App[None]):
         self.query_one(FileBrowser).focus()
         self.update_image_list_component(self.start_path)
 
+    def action_refresh(self) -> None:
+        self.update_image_list_component(folder = self.query_one(FileBrowser).selected_path)
+
     @on(DirectoryTree.DirectorySelected)
     def on_folder_select(self, event: DirectoryTree.DirectorySelected) -> None:
         """Populates the image files list with the  content of the selected folder"""
-        image_list_dt = event.path
-        self.update_image_list_component(image_list_dt)
+        self.update_image_list_component(event.path)
 
-    def update_image_list_component(self, folder: Path) -> None:
+    @work(exclusive=True, group="image-list")
+    async def update_image_list_component(self, folder: Path) -> None:
         data_table = self.query_one("#image_list_data_table", DataTable)
         data_table.clear()
+        data_table.add_row("Loading…", "")
         try:
-            image_list = list_images(folder)
+            image_list = await asyncio.to_thread(list_images, folder)
+            data_table.clear()
             if not image_list:
                 rows = [("No images in this folder", "")]
             else:
                 rows = [(f.name, format_file_size(f.size_bytes)) for f in image_list]
         except UnreadableFolderError:
+            data_table.clear()
             data_table.add_row("Cannot read this folder", "")
             return
         data_table.add_rows(rows)

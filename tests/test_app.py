@@ -2,10 +2,20 @@
 
 Issue 02 (docs/specs/list-folder-images/issues/02-image-list-pane.md):
 the Image List pane shows the start Folder.
+
+Issue 03 (docs/specs/list-folder-images/issues/03-select-folder-updates-image-list.md):
+selecting a Folder updates the Image List; the tree hides hidden folders.
+
+Issue 04 (docs/specs/list-folder-images/issues/04-background-loading.md):
+the Image List loads in the background and never shows a superseded result.
+
+Issue 05 (docs/specs/list-folder-images/issues/05-refresh-key.md):
+`r` reloads the Image List for the Current Folder.
 """
 
 import asyncio
 import os
+import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -13,21 +23,49 @@ import pytest
 from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import DataTable, DirectoryTree, Footer, Header
+from textual.widgets._footer import FooterKey
+from textual.widgets.tree import TreeNode
 
+from tepiak_cli import app as app_module
 from tepiak_cli.app import TepiakCliApp
-from tepiak_cli.ui_components.file_browser_component import FileBrowser
+from tepiak_cli.file_helpers import UnreadableFolderError
+from tepiak_cli.ui_components.file_browser_component import (
+    FileBrowser,
+    FoldersOnlyTree,
+)
 from tepiak_cli.ui_components.image_list_component import ImageList
 
 Check = Callable[[TepiakCliApp, Pilot], Awaitable[None]]
 
 
-def run_app(start_path: Path, check: Check) -> TepiakCliApp:
-    """Launch the app on start_path, let it settle, run check, then quit."""
+async def wait_for_image_list(app: TepiakCliApp) -> None:
+    """Wait for the Image List's workers to finish.
+
+    Not app.workers.wait_for_complete() with no arguments: the DirectoryTree
+    keeps a _loader worker running for the whole life of the app, so waiting
+    for every worker never returns. An empty list means "every worker" to
+    wait_for_complete, so return early when the load has already finished.
+    """
+    workers = [worker for worker in app.workers if worker.group == "image-list"]
+    if workers:
+        await app.workers.wait_for_complete(workers)
+
+
+def run_app(start_path: Path, check: Check, wait: bool = True) -> TepiakCliApp:
+    """Launch the app on start_path, let it settle, run check, then quit.
+
+    With wait=True, the check starts after the first load of the Image List
+    has finished. Pass wait=False when a test holds
+    the first load back on purpose.
+    """
 
     async def run() -> TepiakCliApp:
         app = TepiakCliApp(start_path=start_path)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
+            if wait:
+                await wait_for_image_list(app)
+                await pilot.pause()
             await check(app, pilot)
             await pilot.press("q")
         return app
@@ -234,5 +272,515 @@ def test_arrow_keys_move_image_list_row_cursor(photos: Path) -> None:
         assert table.cursor_row == 2
         await pilot.press("up")
         assert table.cursor_row == 1
+
+    run_app(photos, check)
+
+
+# --- Issue 03: selecting a Folder updates the Image List -------------------
+
+
+async def wait_until(pilot: Pilot, condition: Callable[[], bool]) -> None:
+    """Pause until condition() is true; the tree loads in the background."""
+    for _ in range(100):
+        if condition():
+            return
+        await pilot.pause(0.02)
+    raise AssertionError("condition never became true")
+
+
+def tree_children(app: TepiakCliApp) -> dict[str, TreeNode]:
+    tree = app.query_one(DirectoryTree)
+    return {node.data.path.name: node for node in tree.root.children if node.data}
+
+
+async def select_folder(
+    app: TepiakCliApp, pilot: Pilot, name: str, wait: bool = True
+) -> None:
+    """Move the tree cursor onto the named child of the start Folder, press Enter.
+
+    With wait=True, returns once the Image List has finished loading.
+    """
+    tree = app.query_one(DirectoryTree)
+    await wait_until(pilot, lambda: name in tree_children(app))
+    tree.focus()
+    tree.move_cursor(tree_children(app)[name])
+    await pilot.pause()
+    await pilot.press("enter")
+    await pilot.pause(0.1)
+    if wait:
+        await wait_for_image_list(app)
+        await pilot.pause()
+
+
+@pytest.fixture
+def two_folders(tmp_path: Path) -> Path:
+    """Start Folder with one Image and a subfolder "trip" with two Images."""
+    make_file(tmp_path, "home.jpg")
+    trip = tmp_path / "trip"
+    trip.mkdir()
+    make_file(trip, "b.png", size=2048)
+    make_file(trip, "A.jpg", size=100)
+    return tmp_path
+
+
+def test_selecting_folder_shows_its_images(two_folders: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "trip")
+
+        assert table_rows(app) == [("A.jpg", "100 B"), ("b.png", "2.0 KB")]
+
+    run_app(two_folders, check)
+
+
+def test_selecting_folder_updates_border_title(two_folders: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "trip")
+
+        trip = two_folders.resolve() / "trip"
+        assert image_list_title(app) == f"Images (2) — {trip}"
+
+    run_app(two_folders, check)
+
+
+def test_selecting_folder_keeps_folder_tree_title(two_folders: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "trip")
+
+        tree = app.query_one(DirectoryTree)
+        assert str(tree.border_title) == f"Folder: {two_folders.resolve()}"
+
+    run_app(two_folders, check)
+
+
+def test_selecting_empty_folder_shows_message(two_folders: Path) -> None:
+    (two_folders / "empty").mkdir()
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "empty")
+
+        cells = [cell for row in table_rows(app) for cell in row if cell]
+        assert cells == ["No images in this folder"]
+        assert image_list_title(app).startswith("Images (0)")
+
+    run_app(two_folders, check)
+
+
+def test_highlighting_folder_without_selecting_changes_nothing(
+    two_folders: Path,
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        tree = app.query_one(DirectoryTree)
+        await wait_until(pilot, lambda: "trip" in tree_children(app))
+        rows_before = table_rows(app)
+        title_before = image_list_title(app)
+
+        tree.focus()
+        await pilot.press("down")  # cursor moves onto "trip", no Enter
+        await pilot.pause(0.1)
+
+        assert tree.cursor_node is tree_children(app)["trip"]
+        assert table_rows(app) == rows_before == [("home.jpg", "0 B")]
+        assert image_list_title(app) == title_before
+
+    run_app(two_folders, check)
+
+
+def test_selecting_current_folder_again_reloads_it(two_folders: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "trip")
+        make_file(two_folders / "trip", "c.gif")
+
+        await select_folder(app, pilot, "trip")
+
+        names = [row[0] for row in table_rows(app)]
+        assert names == ["A.jpg", "b.png", "c.gif"]
+        assert image_list_title(app).startswith("Images (3)")
+
+    run_app(two_folders, check)
+
+
+def test_selecting_symlinked_folder_shows_target_images(tmp_path: Path) -> None:
+    start = tmp_path / "start"
+    start.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    make_file(elsewhere, "far.jpg")
+    (start / "linked").symlink_to(elsewhere, target_is_directory=True)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "linked")
+
+        assert table_rows(app) == [("far.jpg", "0 B")]
+
+    run_app(start, check)
+
+
+def test_folder_tree_hides_hidden_folders(tmp_path: Path) -> None:
+    (tmp_path / "visible").mkdir()
+    (tmp_path / ".hidden").mkdir()
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(pilot, lambda: "visible" in tree_children(app))
+
+        assert sorted(tree_children(app)) == ["visible"]
+
+    run_app(tmp_path, check)
+
+
+def test_filter_paths_keeps_only_visible_folders(tmp_path: Path) -> None:
+    visible = tmp_path / "visible"
+    visible.mkdir()
+    hidden = tmp_path / ".hidden"
+    hidden.mkdir()
+    image = make_file(tmp_path, "a.jpg")
+    hidden_target = tmp_path / ".secret"
+    hidden_target.mkdir()
+    linked = tmp_path / "linked"
+    linked.symlink_to(visible, target_is_directory=True)
+    shortcut = tmp_path / "shortcut"  # visible link to a hidden folder
+    shortcut.symlink_to(hidden_target, target_is_directory=True)
+    broken = tmp_path / "broken"
+    broken.symlink_to(tmp_path / "nowhere")
+
+    # Use the app's own tree: a DirectoryTree created outside a running app
+    # leaves its watch_path coroutine un-awaited, and Python warns about it.
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        tree = app.query_one(FoldersOnlyTree)
+        kept = tree.filter_paths([visible, hidden, image, linked, shortcut, broken])
+
+        assert sorted(path.name for path in kept) == ["linked", "shortcut", "visible"]
+
+    run_app(tmp_path, check)
+
+
+# --- Issue 04: background loading -----------------------------------------
+
+
+class SlowListing:
+    """Stands in for list_images in the app; chosen Folders wait for a gate.
+
+    hold(folder) makes listing that Folder block, in the worker's thread,
+    until release(folder). finished(folder) is set once a held listing has
+    returned, so a test can wait for a superseded result to arrive.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.real = app_module.list_images
+        self.gates: dict[Path, threading.Event] = {}
+        self.done: dict[Path, threading.Event] = {}
+        self.errors: dict[Path, Exception] = {}
+        monkeypatch.setattr(app_module, "list_images", self)
+
+    def hold(self, folder: Path) -> None:
+        key = folder.resolve()
+        self.gates[key] = threading.Event()
+        self.done[key] = threading.Event()
+
+    def release(self, folder: Path) -> None:
+        self.gates[folder.resolve()].set()
+
+    def finished(self, folder: Path) -> bool:
+        return self.done[folder.resolve()].is_set()
+
+    def fail(self, folder: Path, error: Exception) -> None:
+        self.errors[folder.resolve()] = error
+
+    def release_all(self) -> None:
+        for gate in self.gates.values():
+            gate.set()
+
+    def __call__(self, folder: str | Path | None = None):
+        key = Path(folder).resolve()
+        if key in self.errors:
+            raise self.errors[key]
+        if key in self.gates:
+            # The timeout keeps a broken test from hanging the whole run.
+            self.gates[key].wait(timeout=5)
+            try:
+                return self.real(folder)
+            finally:
+                self.done[key].set()
+        return self.real(folder)
+
+
+@pytest.fixture
+def slow(monkeypatch: pytest.MonkeyPatch):
+    listing = SlowListing(monkeypatch)
+    yield listing
+    listing.release_all()
+
+
+def table_cells(app: TepiakCliApp) -> list[str]:
+    return [cell for row in table_rows(app) for cell in row if cell]
+
+
+@pytest.fixture
+def folders_a_and_b(tmp_path: Path) -> Path:
+    """Start Folder with subfolders "a" (one Image) and "b" (two Images)."""
+    make_file(tmp_path, "start.jpg")
+    a = tmp_path / "a"
+    a.mkdir()
+    make_file(a, "from_a.jpg")
+    b = tmp_path / "b"
+    b.mkdir()
+    make_file(b, "from_b1.jpg")
+    make_file(b, "from_b2.png")
+    return tmp_path
+
+
+B_ROWS = [("from_b1.jpg", "0 B"), ("from_b2.png", "0 B")]
+
+
+def test_loading_shown_while_start_folder_lists(
+    photos: Path, slow: SlowListing
+) -> None:
+    slow.hold(photos)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(pilot, lambda: table_cells(app) == ["Loading…"])
+
+        slow.release(photos)
+        await wait_for_image_list(app)
+        await pilot.pause()
+
+        assert [row[0] for row in table_rows(app)] == ["A.jpg", "b.png", "c.gif"]
+
+    run_app(photos, check, wait=False)
+
+
+def test_loading_shown_while_selected_folder_lists(
+    folders_a_and_b: Path, slow: SlowListing
+) -> None:
+    a = folders_a_and_b / "a"
+    slow.hold(a)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a", wait=False)
+        await wait_until(pilot, lambda: table_cells(app) == ["Loading…"])
+
+        slow.release(a)
+        await wait_for_image_list(app)
+        await pilot.pause()
+
+        assert table_rows(app) == [("from_a.jpg", "0 B")]
+
+    run_app(folders_a_and_b, check)
+
+
+def test_app_stays_responsive_while_loading(photos: Path, slow: SlowListing) -> None:
+    slow.hold(photos)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(pilot, lambda: table_cells(app) == ["Loading…"])
+        tree = app.query_one(DirectoryTree)
+        table = image_table(app)
+
+        tree.focus()
+        await pilot.pause()
+        await pilot.press("tab")  # handled while the listing is still held
+
+        assert app.focused is table
+        assert not slow.finished(photos)
+
+    run_app(photos, check, wait=False)
+
+
+def test_selecting_b_while_a_loads_shows_b(
+    folders_a_and_b: Path, slow: SlowListing
+) -> None:
+    a = folders_a_and_b / "a"
+    slow.hold(a)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a", wait=False)
+        await wait_until(pilot, lambda: table_cells(app) == ["Loading…"])
+
+        await select_folder(app, pilot, "b")
+        assert table_rows(app) == B_ROWS
+
+        # Let A's listing return now; its result must be thrown away.
+        slow.release(a)
+        await wait_until(pilot, lambda: slow.finished(a))
+        await wait_for_image_list(app)
+        await pilot.pause(0.1)
+
+        assert table_rows(app) == B_ROWS
+        b = folders_a_and_b.resolve() / "b"
+        assert image_list_title(app) == f"Images (2) — {b}"
+
+    run_app(folders_a_and_b, check)
+
+
+def test_a_finishing_before_b_still_ends_showing_b(
+    folders_a_and_b: Path, slow: SlowListing
+) -> None:
+    a = folders_a_and_b / "a"
+    b = folders_a_and_b / "b"
+    slow.hold(a)
+    slow.hold(b)
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a", wait=False)
+        await select_folder(app, pilot, "b", wait=False)
+
+        # A returns first, while B is still loading: A must not be shown.
+        slow.release(a)
+        await wait_until(pilot, lambda: slow.finished(a))
+        await pilot.pause(0.1)
+        assert table_cells(app) == ["Loading…"]
+
+        slow.release(b)
+        await wait_for_image_list(app)
+        await pilot.pause()
+
+        assert table_rows(app) == B_ROWS
+
+    run_app(folders_a_and_b, check)
+
+
+def test_error_in_worker_shows_message_and_app_keeps_running(
+    folders_a_and_b: Path, slow: SlowListing
+) -> None:
+    slow.fail(folders_a_and_b / "a", UnreadableFolderError("gone"))
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a")
+
+        assert table_cells(app) == ["Cannot read this folder"]
+        assert_still_running(app)
+
+        await select_folder(app, pilot, "b")
+        assert table_rows(app) == B_ROWS
+
+    app = run_app(folders_a_and_b, check)
+    assert app.return_code == 0
+
+
+# --- Issue 05: `r` reloads the Image List ----------------------------------
+
+
+async def press_refresh(app: TepiakCliApp, pilot: Pilot) -> None:
+    await pilot.press("r")
+    await pilot.pause()
+    await wait_for_image_list(app)
+    await pilot.pause()
+
+
+def image_names(app: TepiakCliApp) -> list[str]:
+    return [row[0] for row in table_rows(app)]
+
+
+def test_refresh_picks_up_added_image(photos: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        assert image_list_title(app).startswith("Images (3)")
+        make_file(photos, "d.webp")
+
+        await press_refresh(app, pilot)
+
+        assert image_names(app) == ["A.jpg", "b.png", "c.gif", "d.webp"]
+        assert image_list_title(app) == f"Images (4) — {photos.resolve()}"
+
+    run_app(photos, check)
+
+
+def test_refresh_drops_deleted_image(photos: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        (photos / "b.png").unlink()
+
+        await press_refresh(app, pilot)
+
+        assert image_names(app) == ["A.jpg", "c.gif"]
+        assert image_list_title(app).startswith("Images (2)")
+
+    run_app(photos, check)
+
+
+def test_refresh_after_last_image_deleted_shows_message(tmp_path: Path) -> None:
+    only = make_file(tmp_path, "only.jpg")
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        only.unlink()
+
+        await press_refresh(app, pilot)
+
+        assert table_cells(app) == ["No images in this folder"]
+        assert image_list_title(app).startswith("Images (0)")
+
+    run_app(tmp_path, check)
+
+
+def test_refresh_reloads_selected_folder_not_start_folder(
+    two_folders: Path,
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "trip")
+        make_file(two_folders / "trip", "c.gif")
+        make_file(two_folders, "also_home.jpg")  # must not show up
+
+        await press_refresh(app, pilot)
+
+        assert image_names(app) == ["A.jpg", "b.png", "c.gif"]
+        trip = two_folders.resolve() / "trip"
+        assert image_list_title(app) == f"Images (3) — {trip}"
+
+    run_app(two_folders, check)
+
+
+def test_refresh_ignores_highlighted_but_unselected_folder(
+    two_folders: Path,
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        tree = app.query_one(DirectoryTree)
+        await wait_until(pilot, lambda: "trip" in tree_children(app))
+        tree.focus()
+        await pilot.press("down")  # cursor onto "trip", not selected
+        await pilot.pause()
+
+        await press_refresh(app, pilot)
+
+        assert image_names(app) == ["home.jpg"]
+
+    run_app(two_folders, check)
+
+
+@pytest.mark.parametrize("pane", ["folder tree", "image list"])
+def test_refresh_works_whichever_pane_has_focus(photos: Path, pane: str) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        widget = (
+            app.query_one(DirectoryTree) if pane == "folder tree" else image_table(app)
+        )
+        widget.focus()
+        await pilot.pause()
+        make_file(photos, "d.webp")
+
+        await press_refresh(app, pilot)
+
+        assert "d.webp" in image_names(app)
+
+    run_app(photos, check)
+
+
+def test_refresh_loads_in_background(photos: Path, slow: SlowListing) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        slow.hold(photos)
+
+        await pilot.press("r")
+        await wait_until(pilot, lambda: table_cells(app) == ["Loading…"])
+
+        slow.release(photos)
+        await wait_for_image_list(app)
+        await pilot.pause()
+
+        assert image_names(app) == ["A.jpg", "b.png", "c.gif"]
+
+    run_app(photos, check)
+
+
+def test_refresh_is_shown_in_footer(photos: Path) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        footer_keys = {
+            key.key: key.description for key in app.query_one(Footer).query(FooterKey)
+        }
+        assert footer_keys.get("r") == "Refresh"
 
     run_app(photos, check)

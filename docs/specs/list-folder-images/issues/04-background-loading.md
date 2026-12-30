@@ -1,6 +1,6 @@
 # 04: Background loading and throwing away stale results
 
-Status: ready-for-agent
+Status: ready-for-human
 Blocked by: 03
 Spec: `../spec.md` (D10)
 
