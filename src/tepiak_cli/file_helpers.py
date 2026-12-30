@@ -1,5 +1,4 @@
 import logging
-import math
 import mimetypes
 import os
 from pathlib import Path
@@ -11,22 +10,33 @@ logger = logging.getLogger(__name__)
 mimetypes.init()
 
 
-# simple detection if it a file is a media one
-def is_media_file(file_name: str) -> bool:
-    mime_start = mimetypes.guess_type(file_name)[0]
-
-    if mime_start is not None:
-        mime_start = mime_start.split("/")[0]
-
-        if mime_start in ["audio", "video", "image"]:
-            return True
-    return False
+# simple detection if it a file is a image one
+def is_image_file(file_name: str) -> bool:
+    if os.path.isfile(file_name):
+        _file, file_extension = os.path.splitext(file_name)
+        ext = [
+            ".jpg",
+            ".jpeg",
+            ".bmp",
+            ".png",
+            ".gif",
+            ".heic",
+            ".tif",
+            ".tiff",
+            ".webp",
+            ".avif",
+        ]
+        if file_extension == "" or Path(file_name).stem[0] == ".":
+            return False
+        return file_extension.lower() in ext
+    else:
+        return False
 
 
 # Get current dir
-def get_current_path(folder: str | None = None):
-    if folder is None:
-        folder = os.getcwd()
+def get_home_path(folder: str | None = None):
+    if folder == "" or folder is None:
+        folder = Path.home()
 
     folder = Path(folder)
     if folder.is_dir():
@@ -35,61 +45,51 @@ def get_current_path(folder: str | None = None):
         raise NotADirectoryError(f"{folder} is not a directory")
 
 
-# Get File list
-def get_file_list(folder: str | None = None) -> list[Path]:
-    basepath = get_current_path(folder)
-    files_in_path = [
-        item
-        for item in basepath.iterdir()
-        if item.is_file() and is_media_file(item.name)
-    ]
-    return files_in_path
-
-
 # Generate a flie list object with a hash as unique id
-def get_media_file_list(folder: str | None = None) -> list[MediaFile]:
-    basepath = get_current_path(folder)
-    return [
-        MediaFile(item.name, basepath)
-        for item in basepath.iterdir()
-        if item.is_file() and is_media_file(item.name)
-    ]
-
-
-class MediaFile:
-    def __init__(self, file_name: str, folder: Path):
-        self.name = file_name
-        self.folder = folder
-        self.file_with_path = Path(os.path.join(folder, file_name))
-        file_metadata = get_file_metadata(folder, file_name)
-        self.size_kbytes = file_metadata["size_kbytes"]
-
-
-# get file metadata
-def get_file_metadata(base_dir: str, file_name: str) -> dict[str, str]:
-    file_metadata = {}
-    base_file_with_path = Path(os.path.join(base_dir, file_name))
-    file_size_bytes = base_file_with_path.stat().st_size
+def list_images(folder: str | None = None) -> list[ImageFile]:
     try:
-        file_metadata["size_kbytes"] = round_up((int(file_size_bytes) / 1024), 2)
-    except ValueError as err:
-        return f"get_file_metadata: '{err}'"
-    except TypeError as err:
-        return f"get_file_metadata: '{err}'"
+        basepath = get_home_path(folder)
+        images = [
+            ImageFile(item.name, basepath)
+            for item in basepath.iterdir()
+            if item.is_file() and is_image_file(item)
+        ]
+    except OSError:
+        raise UnreadableFolderError(f"Can't read {folder}")
+    return sorted(images, key=lambda image: image.name.casefold())
 
-    return file_metadata
+
+def format_file_size(size_bytes: int) -> str:
+    units = [("B", 1), ("KB", 1024), ("MB", 1024**2), ("GB", 1024**3), ("TB", 1024**4)]
+    for unit in reversed(units):
+        if size_bytes >= unit[1]:
+            magnitude = unit[0]
+            if magnitude == "B":
+                return f"{size_bytes} B"
+            else:
+                divider = unit[1]
+                filesize = (size_bytes) / divider
+                return f"{filesize:.1f} {magnitude}"
+    return f"{size_bytes} B"
 
 
-def round_up(num: float, decimals: int = 0) -> float:
-    multiplier = 10**decimals
-    return math.ceil(num * multiplier) / multiplier
+def file_size_magnitude(file: Path) -> (int, str):
+    file_size_bytes = file.stat().st_size
+    units = [("B", 1), ("KB", 1024), ("MB", 1024**2), ("GB", 1024**3), ("TB", 1024**4)]
+    for unit in reversed(units):
+        if file_size_bytes >= unit[1]:
+            magnitude = unit[0]
+            divider = unit[1]
+            filesize = (file_size_bytes) / divider
+            return filesize, magnitude
+    return file_size_bytes
 
 
 def send_to_trash_files(files: list[Path]) -> list[Path]:
-    """Move media files to the Trash; return the ones that were not trashed."""
+    """Move image files to the Trash; return the ones that were not trashed."""
     not_trashed = []
     for file in files:
-        if not file.is_file() or not is_media_file(file):
+        if not file.is_file() or not is_image_file(file):
             not_trashed.append(file)
             continue
         try:
@@ -100,16 +100,25 @@ def send_to_trash_files(files: list[Path]) -> list[Path]:
     return not_trashed
 
 
+# get file metadata
+def get_file_metadata(file: Path) -> dict[str, str]:
+    file_metadata = {}
+    file_metadata["size_bytes"] = file.stat().st_size
+    return file_metadata
+
+
+class ImageFile:
+    def __init__(self, file_name: str, folder: Path):
+        self.name = file_name
+        self.folder = folder
+        self.file_with_path = Path(os.path.join(folder, file_name))
+        file_metadata = get_file_metadata(self.file_with_path)
+        self.size_bytes = file_metadata["size_bytes"]
+
+
+class UnreadableFolderError(OSError):
+    """The Folder is missing, not a directory, or can't be read."""
+
+
 if __name__ == "__main__":
-    path = "/Users/foss/Documents"
-
-    print("----- getFileList -----")
-    raw_file_list = get_file_list(path)
-    for file in raw_file_list:
-        file_size = get_file_metadata(path, file.name)
-        print(f"{file.name} is {file_size['size_kbytes']} Kbytes")
-
-    print("----- get_media_file_list -----")
-    raw_file_list = get_media_file_list(path)
-    for file in raw_file_list:
-        print(f"{file.name} is {file.size_kbytes} Kbytes")
+    pass
