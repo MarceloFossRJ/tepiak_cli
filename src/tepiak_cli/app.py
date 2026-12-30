@@ -1,7 +1,7 @@
+import asyncio
 import logging
 from pathlib import Path
 from typing import ClassVar
-import asyncio
 
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -27,7 +27,10 @@ class TepiakCliApp(App[None]):
         super().__init__()
         self.start_path: Path = (start_path or get_home_path()).resolve()
 
-    BINDINGS: ClassVar[list[BindingType]] = [Binding("q", "quit", "Quit"), Binding("r", "refresh", "Refresh"),]
+    BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("q", "quit", "Quit"),
+        Binding("r", "refresh", "Refresh"),
+    ]
     CSS_PATH = "tepiak.tcss"
 
     def compose(self) -> ComposeResult:
@@ -43,7 +46,9 @@ class TepiakCliApp(App[None]):
         self.update_image_list_component(self.start_path)
 
     def action_refresh(self) -> None:
-        self.update_image_list_component(folder = self.query_one(FileBrowser).selected_path)
+        self.update_image_list_component(
+            folder=self.query_one(FileBrowser).selected_path
+        )
 
     @on(DirectoryTree.DirectorySelected)
     def on_folder_select(self, event: DirectoryTree.DirectorySelected) -> None:
