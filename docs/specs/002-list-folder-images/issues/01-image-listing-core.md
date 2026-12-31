@@ -1,6 +1,6 @@
 # 01: Image rule, listing and size formatting
 
-Status: ready-for-human
+Status: done
 Blocked by: none
 Spec: `../spec.md` (D1, D2, D5, D6, D7, D8, D13, D14)
 

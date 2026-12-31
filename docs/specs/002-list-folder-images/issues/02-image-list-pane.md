@@ -1,6 +1,6 @@
 # 02: Image List pane showing the start Folder
 
-Status: ready-for-human
+Status: done
 Blocked by: 01
 Spec: `../spec.md` (D4, D8, D9, D12, D13)
 

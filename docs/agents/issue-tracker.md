@@ -4,15 +4,18 @@ Issues and specs for this repo live as markdown files under `docs/specs/`.
 
 ## Conventions
 
-- One feature per directory: `docs/specs/<feature-slug>/`
-- The spec is `docs/specs/<feature-slug>/spec.md`
-- Implementation issues are one file per ticket at `docs/specs/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
+- One feature per directory: `docs/specs/<NNN>-<feature-slug>/`, where `<NNN>` is a 3-digit sequence number: the next number after the highest existing spec directory (`001` was the initial setup, which has no directory)
+- The feature branch is named after the directory: `feat/<NNN>-<feature-slug>`
+- The spec is `docs/specs/<NNN>-<feature-slug>/spec.md`
+- Implementation issues are one file per ticket at `docs/specs/<NNN>-<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
+- Triage state is recorded as a `Status:` line near the top of each spec and issue file (see `triage-labels.md` for the role strings)
+- Set an issue to `in-progress` when work on it starts, and to `done` once it is merged to `main` with tests passing (see the Progress table in `triage-labels.md`)
+- A spec is `in-progress` while any of its issues are, and becomes `done` only when all its issues are `done` and its branch is merged
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `docs/specs/<feature-slug>/` (creating the directory if needed).
+Create a new file under `docs/specs/<NNN>-<feature-slug>/` (creating the directory if needed).
 
 ## When a skill says "fetch the relevant ticket"
 

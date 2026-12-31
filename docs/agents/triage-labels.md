@@ -13,3 +13,14 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
+
+## Progress
+
+Two more statuses track work after triage. They are specific to this repo; the skills don't use them.
+
+| Status        | Meaning                                                        |
+| ------------- | -------------------------------------------------------------- |
+| `in-progress` | Someone (human or agent) is working on it                      |
+| `done`        | Implemented, tests pass, and merged to `main`                  |
+
+Lifecycle: `needs-triage` → `needs-info` → `ready-for-agent` / `ready-for-human` → `in-progress` → `done`. `wontfix` ends it at any point.
