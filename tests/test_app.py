@@ -15,6 +15,9 @@ Issue 05 (docs/specs/list-folder-images/issues/05-refresh-key.md):
 Spec 003, issue 02 (docs/specs/003-image-thumbnails/issues/02-thumbnail-column.md):
 the Image List has a Thumbnail column.
 
+Spec 003, issue 03 (docs/specs/003-image-thumbnails/issues/03-load-visible-rows.md):
+Thumbnails load in the background, only for rows on screen.
+
 (The list-folder-images spec now lives in docs/specs/002-list-folder-images/.)
 """
 
@@ -36,7 +39,8 @@ from textual_image.renderable.unicode import Image as UnicodeRenderable
 
 from tepiak_cli import app as app_module
 from tepiak_cli.app import TepiakCliApp
-from tepiak_cli.file_helpers import UnreadableFolderError
+from tepiak_cli.file_helpers import UnreadableFolderError, format_file_size
+from tepiak_cli.ui_components import image_list_component
 from tepiak_cli.ui_components.file_browser_component import (
     FileBrowser,
     FoldersOnlyTree,
@@ -1017,3 +1021,247 @@ def test_page_down_and_page_up_move_by_a_screen(many_images: Path) -> None:
         assert table.cursor_row < after_page_down
 
     run_app(many_images, check)
+
+
+# --- Spec 003, issue 03: load only the rows on screen, in the background -----
+
+
+class SlowThumbnails:
+    """Stands in for build_thumbnail in the Image List; records and holds builds.
+
+    started lists the resolved path of every build, in the order they began.
+    hold(path) makes that Image's build wait, in its worker thread, until
+    release(path); hold_all() does the same for every build. finished(path)
+    is set once a held build has returned. Each Thumbnail returned is tagged
+    with its source file in image.info["source"], so a test can tell which
+    file a drawn Thumbnail came from.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.real = image_list_component.build_thumbnail
+        self.started: list[Path] = []
+        self.gates: dict[Path, threading.Event] = {}
+        self.done: dict[Path, threading.Event] = {}
+        self.everything = threading.Event()
+        self.everything.set()
+        monkeypatch.setattr(image_list_component, "build_thumbnail", self)
+
+    def hold(self, path: Path) -> None:
+        key = path.resolve()
+        self.gates[key] = threading.Event()
+        self.done[key] = threading.Event()
+
+    def hold_all(self) -> None:
+        self.everything.clear()
+
+    def release(self, path: Path) -> None:
+        self.gates[path.resolve()].set()
+
+    def release_all(self) -> None:
+        self.everything.set()
+        for gate in self.gates.values():
+            gate.set()
+
+    def finished(self, path: Path) -> bool:
+        return self.done[path.resolve()].is_set()
+
+    def __call__(self, path: Path):
+        key = Path(path).resolve()
+        self.started.append(key)
+        # The timeouts keep a broken test from hanging the whole run.
+        self.everything.wait(timeout=5)
+        if key in self.gates:
+            self.gates[key].wait(timeout=5)
+        try:
+            thumb = self.real(path)
+            if thumb is not None:
+                thumb.info["source"] = key
+            return thumb
+        finally:
+            if key in self.done:
+                self.done[key].set()
+
+
+@pytest.fixture
+def slow_thumbs(monkeypatch: pytest.MonkeyPatch):
+    thumbs = SlowThumbnails(monkeypatch)
+    yield thumbs
+    thumbs.release_all()
+
+
+def format_size(path: Path) -> str:
+    return format_file_size(path.stat().st_size)
+
+
+def drawn_sources(start: int = 0) -> list[Path]:
+    """Source files of the Thumbnails drawn so far (RecordingRenderable)."""
+    return [image.info.get("source") for image in RecordingRenderable.made[start:]]
+
+
+@pytest.fixture
+def forty_pictures(tmp_path: Path) -> Path:
+    """40 small real Images: far more 5-line rows than fit on screen."""
+    for index in range(40):
+        path = tmp_path / f"img_{index:02}.png"
+        Image.new("RGB", (40, 20), "orange").save(path)
+    return tmp_path
+
+
+def test_name_and_size_show_while_thumbnails_load(
+    pictures: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    slow_thumbs.hold_all()
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(pilot, lambda: len(table_rows(app)) == 4)
+
+        assert table_rows(app) == [
+            ("a.png", format_size(pictures / "a.png")),
+            ("b.jpg", format_size(pictures / "b.jpg")),
+            ("c.gif", format_size(pictures / "c.gif")),
+            ("corrupt.jpg", "20 B"),
+        ]
+        for name, _size in table_rows(app):
+            assert thumbnail_state(app, name) is ThumbnailState.LOADING, name
+
+        slow_thumbs.release_all()
+        await wait_for_thumbnails(app, pilot)
+        assert thumbnail_state(app, "a.png") is ThumbnailState.DRAWN
+
+    run_app(pictures, check, wait=False)
+
+
+def test_rows_off_screen_are_not_built_at_launch(
+    forty_pictures: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(
+            pilot,
+            lambda: thumbnail_state(app, "img_00.png") is ThumbnailState.DRAWN,
+        )
+        await pilot.pause(0.3)  # give any eager loading time to show itself
+
+        last_ten = {forty_pictures.resolve() / f"img_{i:02}.png" for i in range(30, 40)}
+        assert not last_ten & set(slow_thumbs.started)
+        assert thumbnail_state(app, "img_39.png") is ThumbnailState.LOADING
+
+    run_app(forty_pictures, check)
+
+
+def test_scrolling_to_the_end_builds_the_newly_shown_rows(
+    forty_pictures: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        table = image_table(app)
+        table.focus()
+        await pilot.pause()
+
+        await pilot.press("end")
+        await wait_until(
+            pilot,
+            lambda: thumbnail_state(app, "img_39.png") is ThumbnailState.DRAWN,
+        )
+
+        assert len(set(slow_thumbs.started)) < 40  # the middle was skipped
+
+    run_app(forty_pictures, check)
+
+
+@pytest.fixture
+def same_name_in_a_and_b(tmp_path: Path) -> Path:
+    """Folders "a" and "b" each hold a different picture called photo.jpg."""
+    for folder, color in [("a", "red"), ("b", "blue")]:
+        (tmp_path / folder).mkdir()
+        make_picture(tmp_path / folder, "photo.jpg", color)
+        make_picture(tmp_path / folder, f"only_in_{folder}.png", color)
+    return tmp_path
+
+
+def test_selecting_b_while_a_thumbnail_loads_never_draws_a_into_b(
+    same_name_in_a_and_b: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    a_photo = same_name_in_a_and_b / "a" / "photo.jpg"
+    b_photo = same_name_in_a_and_b / "b" / "photo.jpg"
+    slow_thumbs.hold(a_photo)
+    RecordingRenderable.made = []
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a")
+        await wait_until(pilot, lambda: a_photo.resolve() in slow_thumbs.started)
+
+        switched_at = len(RecordingRenderable.made)
+        await select_folder(app, pilot, "b")
+        await wait_until(
+            pilot,
+            lambda: thumbnail_state(app, "photo.jpg") is ThumbnailState.DRAWN,
+        )
+
+        slow_thumbs.release(a_photo)  # A's build now finishes, too late
+        await wait_until(pilot, lambda: slow_thumbs.finished(a_photo))
+        await pilot.pause(0.2)
+
+        after_switch = drawn_sources(switched_at)
+        assert a_photo.resolve() not in after_switch
+        assert b_photo.resolve() in after_switch
+        assert thumbnail_state(app, "photo.jpg") is ThumbnailState.DRAWN
+
+    run_app(same_name_in_a_and_b, check, renderable=RecordingRenderable)
+
+
+def test_refresh_while_thumbnails_load_ends_drawn(
+    pictures: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    slow_thumbs.hold(pictures / "a.png")
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        a_png = (pictures / "a.png").resolve()
+        await wait_until(pilot, lambda: a_png in slow_thumbs.started)
+
+        await press_refresh(app, pilot)
+        slow_thumbs.release(pictures / "a.png")
+        await wait_for_thumbnails(app, pilot)
+
+        for name in ["a.png", "b.jpg", "c.gif"]:
+            assert thumbnail_state(app, name) is ThumbnailState.DRAWN, name
+        assert thumbnail_state(app, "corrupt.jpg") is ThumbnailState.PLACEHOLDER
+
+    run_app(pictures, check, wait=False)
+
+
+def test_cursor_moves_while_thumbnails_load(
+    pictures: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    slow_thumbs.hold_all()
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_until(pilot, lambda: len(table_rows(app)) == 4)
+        table = image_table(app)
+        table.focus()
+        await pilot.pause()
+
+        await pilot.press("down")
+
+        assert table.cursor_row == 1
+        assert thumbnail_state(app, "a.png") is ThumbnailState.LOADING
+        slow_thumbs.release_all()
+
+    run_app(pictures, check, wait=False)
+
+
+def test_selecting_a_folder_works_while_thumbnails_load(
+    same_name_in_a_and_b: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a")
+        slow_thumbs.hold_all()  # from here on, every build waits
+
+        await select_folder(app, pilot, "b")
+
+        assert [name for name, _size in table_rows(app)] == [
+            "only_in_b.png",
+            "photo.jpg",
+        ]
+        assert thumbnail_state(app, "photo.jpg") is ThumbnailState.LOADING
+        slow_thumbs.release_all()
+
+    run_app(same_name_in_a_and_b, check)

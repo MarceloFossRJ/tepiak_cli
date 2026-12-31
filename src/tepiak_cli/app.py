@@ -7,19 +7,21 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import HorizontalScroll, Vertical
-from textual.widgets import DataTable, DirectoryTree, Footer, Header
+from textual.widgets import DirectoryTree, Footer, Header
 from textual_image.renderable import Image as AutoRenderable
 
 from tepiak_cli.file_helpers import (
     UnreadableFolderError,
-    format_file_size,
     get_home_path,
     list_images,
 )
 from tepiak_cli.logging_config import setup_logging
-from tepiak_cli.thumbnails import build_thumbnail
 from tepiak_cli.ui_components.file_browser_component import FileBrowser
-from tepiak_cli.ui_components.image_list_component import ImageList, ThumbnailState
+from tepiak_cli.ui_components.image_list_component import (
+    ImageList,
+    ImageTable,
+    RowsMessage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +45,7 @@ class TepiakCliApp(App[None]):
         with HorizontalScroll(id="app-main-container", can_focus=False):
             with Vertical(id="app-left-container"):
                 yield FileBrowser(self.start_path)
-            yield ImageList(can_focus=False)
+            yield ImageList(can_focus=False, id="app-image-list-container")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -62,43 +64,19 @@ class TepiakCliApp(App[None]):
 
     @work(exclusive=True, group="image-list")
     async def update_image_list_component(self, folder: Path) -> None:
-        data_table = self.query_one("#image-list-data-table", DataTable)
-        image_list_widget = self.query_one(ImageList)
-        data_table.clear()
-        data_table.add_row("", "Loading…", "")
+        data_table = self.query_one("#image-list-data-table", ImageTable)
+        data_table.show_message(RowsMessage.START_LOADING)
+        image_count = 0
         try:
             image_list = await asyncio.to_thread(list_images, folder)
-            data_table.clear()
-            image_list_widget.clear_thumbnail_states()
             if not image_list:
-                rows = [("", "No images in this folder", "")]
+                data_table.show_message(RowsMessage.NO_FILE)
             else:
-                rows = []
-                for f in image_list:
-                    thumb = build_thumbnail(f.file_with_path)
-                    if thumb:
-                        cell = self.thumbnail_renderable(thumb, width=10, height=5)
-                        image_list_widget.set_thumbnail_state(
-                            f.name, ThumbnailState.DRAWN
-                        )
-                    else:
-                        cell = "?"
-                        image_list_widget.set_thumbnail_state(
-                            f.name, ThumbnailState.PLACEHOLDER
-                        )
-                    rows.append([cell, f.name, format_file_size(f.size_bytes)])
-
-                # rows = [("", f.name, format_file_size(f.size_bytes)) for f in image_list]
+                data_table.show_images(image_list, self.thumbnail_renderable)
+                image_count = len(image_list)
         except UnreadableFolderError:
-            data_table.clear()
-            data_table.add_row("", "Cannot read this folder", "")
-            return
-        for row in rows:
-            if row[0] == "":
-                data_table.add_row(row[0], row[1], row[2], height=1)
-            else:
-                data_table.add_row(row[0], row[1], row[2], height=5)
-        self.query_one(ImageList).update_border(folder, len(image_list))
+            data_table.show_message(RowsMessage.FOLDER_ERROR)
+        self.query_one(ImageList).update_border(folder, image_count)
 
 
 def main() -> None:
