@@ -1,6 +1,6 @@
 # 03: Load only the rows on screen, in the background
 
-Status: in-progress
+Status: done
 Blocked by: 02
 Spec: `../spec.md` (D7, D8)
 

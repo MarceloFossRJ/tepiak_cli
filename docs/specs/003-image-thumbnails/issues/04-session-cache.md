@@ -1,6 +1,6 @@
 # 04: Session cache for Thumbnails
 
-Status: in-progress
+Status: done
 Blocked by: 03
 Spec: `../spec.md` (D9)
 

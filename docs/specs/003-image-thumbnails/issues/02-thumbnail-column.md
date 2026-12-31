@@ -1,6 +1,6 @@
 # 02: Thumbnail column in the Image List
 
-Status: in-progress
+Status: done
 Blocked by: 01
 Spec: `../spec.md` (D1, D2, D5, D6, D10, D11)
 
