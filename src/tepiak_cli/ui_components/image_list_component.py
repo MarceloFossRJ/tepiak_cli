@@ -11,6 +11,7 @@ from textual.widgets import DataTable
 from textual.worker import get_current_worker
 
 from tepiak_cli.file_helpers import ImageFile, format_file_size
+from tepiak_cli.thumbnail_cache import ThumbnailCache
 from tepiak_cli.thumbnails import build_thumbnail
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class ImageTable(DataTable):
         super().__init__(*args, **kwargs)
         self._thumbnail_states: dict[str, ThumbnailState] = {}
         self._renderable: type | None = None
+        self._cache: ThumbnailCache | None = None
         self._order: list[ImageFile] = []  # Images in row order
         self._queued: set[str] = set()  # names already sent to a worker
         # Goes up every time the rows are replaced. A Thumbnail built for an
@@ -74,10 +76,20 @@ class ImageTable(DataTable):
         elif text == RowsMessage.START_LOADING:
             self.add_row("", RowsMessage.START_LOADING.value, "", height=1)
 
-    def show_images(self, images: list[ImageFile], thumbnail_renderable: type) -> None:
-        """Add every row at once; Thumbnails are built later, only for rows on screen."""
+    def show_images(
+        self,
+        images: list[ImageFile],
+        thumbnail_renderable: type,
+        cache: ThumbnailCache,
+    ) -> None:
+        """Add every row at once.
+
+        Rows already in the cache are drawn straight away. The others are built
+        later, in the background, only once they are on screen.
+        """
         self._reset()
         self._renderable = thumbnail_renderable
+        self._cache = cache
         self._order = list(images)
         for f in images:
             self.add_row(
@@ -88,6 +100,10 @@ class ImageTable(DataTable):
                 key=f.name,
             )
             self.set_thumbnail_state(f.name, ThumbnailState.LOADING)
+            hit = cache.get(f)
+            if hit is not None:
+                self._queued.add(f.name)  # so load_visible never builds it
+                self._fill(f.name, hit.thumbnail)
         # The table has no size until it has been laid out with its new rows.
         self.call_after_refresh(self.load_visible)
 
@@ -119,11 +135,18 @@ class ImageTable(DataTable):
             if worker.is_cancelled or generation != self._generation:
                 return
             thumb = build_thumbnail(f.file_with_path)
-            self.app.call_from_thread(self._apply_thumbnail, generation, f.name, thumb)
+            self.app.call_from_thread(self._apply_thumbnail, generation, f, thumb)
 
-    def _apply_thumbnail(self, generation: int, name: str, thumb) -> None:
+    def _apply_thumbnail(self, generation: int, image: ImageFile, thumb) -> None:
+        # Cache it even if the list has moved on: it is still right for that
+        # file, so going back to its Folder later costs nothing.
+        if self._cache is not None:
+            self._cache.put(image, thumb)
         if generation != self._generation:
             return  # built for a list that has since been replaced
+        self._fill(image.name, thumb)
+
+    def _fill(self, name: str, thumb) -> None:
         if thumb is not None and self._renderable is not None:
             cell = self._renderable(thumb, width=10, height=ROW_HEIGHT)
             state = ThumbnailState.DRAWN

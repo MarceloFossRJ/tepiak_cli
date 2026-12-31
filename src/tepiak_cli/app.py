@@ -16,6 +16,7 @@ from tepiak_cli.file_helpers import (
     list_images,
 )
 from tepiak_cli.logging_config import setup_logging
+from tepiak_cli.thumbnail_cache import ThumbnailCache
 from tepiak_cli.ui_components.file_browser_component import FileBrowser
 from tepiak_cli.ui_components.image_list_component import (
     ImageList,
@@ -33,6 +34,8 @@ class TepiakCliApp(App[None]):
         super().__init__()
         self.start_path: Path = (start_path or get_home_path()).resolve()
         self.thumbnail_renderable = thumbnail_renderable or AutoRenderable
+        # One cache for the whole session, owned by the app.
+        self.thumbnail_cache = ThumbnailCache()
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
@@ -72,7 +75,9 @@ class TepiakCliApp(App[None]):
             if not image_list:
                 data_table.show_message(RowsMessage.NO_FILE)
             else:
-                data_table.show_images(image_list, self.thumbnail_renderable)
+                data_table.show_images(
+                    image_list, self.thumbnail_renderable, self.thumbnail_cache
+                )
                 image_count = len(image_list)
         except UnreadableFolderError:
             data_table.show_message(RowsMessage.FOLDER_ERROR)

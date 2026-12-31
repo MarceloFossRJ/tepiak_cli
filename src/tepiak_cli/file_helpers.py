@@ -101,9 +101,11 @@ def send_to_trash_files(files: list[Path]) -> list[Path]:
 
 
 # get file metadata
-def get_file_metadata(file: Path) -> dict[str, str]:
+def get_file_metadata(file: Path) -> dict[str, int]:
     file_metadata = {}
-    file_metadata["size_bytes"] = file.stat().st_size
+    stat = file.stat()
+    file_metadata["size_bytes"] = stat.st_size
+    file_metadata["modified_ns"] = stat.st_mtime_ns
     return file_metadata
 
 
@@ -114,6 +116,7 @@ class ImageFile:
         self.file_with_path = Path(os.path.join(folder, file_name))
         file_metadata = get_file_metadata(self.file_with_path)
         self.size_bytes = file_metadata["size_bytes"]
+        self.modified_ns = file_metadata["modified_ns"]
 
 
 class UnreadableFolderError(OSError):

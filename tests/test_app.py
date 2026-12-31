@@ -18,6 +18,9 @@ the Image List has a Thumbnail column.
 Spec 003, issue 03 (docs/specs/003-image-thumbnails/issues/03-load-visible-rows.md):
 Thumbnails load in the background, only for rows on screen.
 
+Spec 003, issue 04 (docs/specs/003-image-thumbnails/issues/04-session-cache.md):
+built Thumbnails are kept for the session and reused until the file changes.
+
 (The list-folder-images spec now lives in docs/specs/002-list-folder-images/.)
 """
 
@@ -1265,3 +1268,62 @@ def test_selecting_a_folder_works_while_thumbnails_load(
         slow_thumbs.release_all()
 
     run_app(same_name_in_a_and_b, check)
+
+
+# --- Spec 003, issue 04: session cache ---
+
+
+def builds_of(thumbs: SlowThumbnails, path: Path) -> int:
+    return thumbs.started.count(path.resolve())
+
+
+def test_going_back_to_a_folder_draws_from_the_cache_without_building(
+    same_name_in_a_and_b: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    folder_a = (same_name_in_a_and_b / "a").resolve()
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await select_folder(app, pilot, "a")
+        await wait_for_thumbnails(app, pilot)
+        await select_folder(app, pilot, "b")
+        await wait_for_thumbnails(app, pilot)
+
+        # From here on no build can finish: only the cache can draw a row.
+        slow_thumbs.hold_all()
+        back_at = len(slow_thumbs.started)
+        await select_folder(app, pilot, "a")
+        await pilot.pause(0.2)
+
+        for name in ["photo.jpg", "only_in_a.png"]:
+            assert thumbnail_state(app, name) is ThumbnailState.DRAWN, name
+        rebuilt = [p for p in slow_thumbs.started[back_at:] if p.parent == folder_a]
+        assert rebuilt == []
+
+    run_app(same_name_in_a_and_b, check)
+
+
+def test_refresh_after_a_file_is_replaced_rebuilds_only_its_thumbnail(
+    pictures: Path, slow_thumbs: SlowThumbnails
+) -> None:
+    a_png = pictures / "a.png"
+
+    async def check(app: TepiakCliApp, pilot: Pilot) -> None:
+        await wait_for_thumbnails(app, pilot)
+        assert builds_of(slow_thumbs, a_png) == 1
+
+        modified_ns = a_png.stat().st_mtime_ns
+        Image.new("RGB", (300, 300), "purple").save(a_png)  # new content and size
+        later = modified_ns + 10_000_000_000
+        os.utime(a_png, ns=(later, later))
+
+        await press_refresh(app, pilot)
+        await wait_for_thumbnails(app, pilot)
+
+        assert builds_of(slow_thumbs, a_png) == 2
+        assert thumbnail_state(app, "a.png") is ThumbnailState.DRAWN
+        # Unchanged files come from the cache, "can't draw" results included.
+        for name in ["b.jpg", "c.gif", "corrupt.jpg"]:
+            assert builds_of(slow_thumbs, pictures / name) == 1, name
+        assert thumbnail_state(app, "corrupt.jpg") is ThumbnailState.PLACEHOLDER
+
+    run_app(pictures, check)
